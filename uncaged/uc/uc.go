@@ -603,9 +603,8 @@ func (c *calConn) getBookCount(data json.RawMessage) error {
 			}
 		}
 	}
-	// Calibre can take a while to process large book lists (hundreds to thousands of books)
-	// So we increase the connection deadline to something reasonable.
-	c.tcpDeadline.altDuration = 300 * time.Second
+	// Calibre can take a while to process large book lists (hundreds to thousands of books).
+	// The standard deadline is long enough for that.
 	c.setTCPDeadline()
 	c.client.UpdateStatus(Waiting, -1)
 	return nil
@@ -631,7 +630,6 @@ func (c *calConn) resendMetadataList(bookList []BookID) error {
 			return fmt.Errorf("resendMetadataList: error sending book metadata: %w", err)
 		}
 	}
-	c.tcpDeadline.altDuration = 300 * time.Second
 	c.setTCPDeadline()
 	c.client.UpdateStatus(Waiting, -1)
 	return nil
