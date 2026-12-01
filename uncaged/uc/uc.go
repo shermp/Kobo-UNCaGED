@@ -60,7 +60,9 @@ func New(client Client, enableDebug bool) (*calConn, error) {
 	}
 	c.transferCount = 0
 	c.okStr = "6[0,{}]"
-	c.tcpDeadline.stdDuration = 60 * time.Second
+	// While calibre prepares a large "Send to device" it sends nothing for well over a minute.
+	// A short deadline here drops the connection before the first book arrives.
+	c.tcpDeadline.stdDuration = 30 * time.Minute
 	c.ucdb = &UncagedDB{}
 	bookList, retErr := c.client.GetDeviceBookList()
 	if retErr != nil {
