@@ -126,12 +126,16 @@ func (ku *koboUncaged) SetLibraryInfo(libInfo uc.CalibreLibraryInfo) error {
 // UpdateMetadata instructs the client to update their metadata according to the
 // new slice of metadata maps
 func (ku *koboUncaged) UpdateMetadata(mdList []uc.CalibreBookMeta) error {
-	for _, md := range mdList {
+	for i := range mdList {
+		// Take the address of the list element, not of a loop variable: before Go 1.22 a range
+		// variable is one variable for the whole loop, so every book ended up pointing at the
+		// metadata of the LAST book in the list.
+		md := &mdList[i]
 		md.Thumbnail = nil
 		cid := util.LpathToContentID(md.Lpath, string(ku.k.ContentIDprefix))
 		meta := ku.k.MetadataMap[cid]
 		meta.UpdatedBook = true
-		meta.Meta = &md
+		meta.Meta = md
 		ku.k.MetadataMap[cid] = meta
 	}
 	ku.k.WriteMDfile()

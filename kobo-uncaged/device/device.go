@@ -656,12 +656,17 @@ func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 			// TODO: Fuzzy series matching to deal with 'The' prefixes and 'Series' postfixes?
 			series = m.Meta.Series
 		}
-		if m.Meta.SeriesIndex != nil && *m.Meta.SeriesIndex != 0.0 {
+		// A book in a series may be number 0 (box sets, prequels): keep the 0. Without a series, 0 means "no number".
+		if m.Meta.SeriesIndex != nil && (*m.Meta.SeriesIndex != 0.0 || series != nil) {
 			sn := strconv.FormatFloat(*m.Meta.SeriesIndex, 'f', -1, 64)
 			seriesNum = &sn
 			seriesNumFloat = m.Meta.SeriesIndex
 		}
+		// Only touch the Kobo's Subtitle when a subtitle column has been chosen for this calibre library. With no
+		// column chosen, leave whatever is there (it may have been set over USB) instead of clearing it.
+		subtitleChosen := false
 		if field, exists := k.KuConfig.LibOptions[k.LibInfo.LibraryUUID]; exists && field.SubtitleColumn != "" {
+			subtitleChosen = true
 			col := field.SubtitleColumn
 			md := m.Meta
 			st := ""
@@ -682,9 +687,11 @@ func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 				subtitle = &st
 			}
 		}
-		ds := dialect.Update("content").Set(goqu.Record{
-			"Description": desc, "Series": series, "SeriesNumber": seriesNum, "SeriesNumberFloat": seriesNumFloat, "Subtitle": subtitle,
-		}).Where(goqu.Ex{"ContentID": cid})
+		rec := goqu.Record{"Description": desc, "Series": series, "SeriesNumber": seriesNum, "SeriesNumberFloat": seriesNumFloat}
+		if subtitleChosen {
+			rec["Subtitle"] = subtitle
+		}
+		ds := dialect.Update("content").Set(rec).Where(goqu.Ex{"ContentID": cid})
 		sqlStr, _, err := ds.ToSQL()
 		if err != nil {
 			return false, fmt.Errorf("WriteUpdatedMetadataSQL: failed ")
