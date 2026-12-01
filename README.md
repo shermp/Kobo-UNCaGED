@@ -1,5 +1,5 @@
 # Kobo-UNCaGED
-Kobo-UNCaGED is a program for Kobo eink readers for connecting wirelessly to Calibre. It makes use of my [UNCaGED](https://github.com/shermp/UNCaGED) library. It is licenced under the AGPL-3.0 licence.
+Kobo-UNCaGED is a program for Kobo eink readers for connecting wirelessly to Calibre. It makes use of my UNCaGED library, which now lives in the `uncaged` folder of this repository (it used to be a [separate project](https://github.com/shermp/UNCaGED)). It is licenced under the AGPL-3.0 licence.
 
 **While I don't have any major issues with Kobo-UNCaGED, testing has been relatively limited, and I can't guarantee a problem-free experience. If your ebook library is important to you, backup your Kobo user partition before use!**
 

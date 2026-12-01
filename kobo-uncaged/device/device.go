@@ -27,8 +27,8 @@ import (
 	"github.com/kapmahc/epub"
 	"github.com/pgaskin/koboutils/v2/kobo"
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/util"
-	"github.com/shermp/UNCaGED/calibre"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/calibre"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 const koboDBpath = ".kobo/KoboReader.sqlite"

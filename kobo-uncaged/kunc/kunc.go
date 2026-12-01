@@ -30,7 +30,7 @@ import (
 
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/device"
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/util"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 type koboUncaged struct {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 func updateSQLFor(t *testing.T, opts map[string]KuLibOptions) string {

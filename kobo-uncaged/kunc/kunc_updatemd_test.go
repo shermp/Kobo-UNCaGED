@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/device"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 // Calibre sends its metadata updates as one list. Every book must keep its own entry.
