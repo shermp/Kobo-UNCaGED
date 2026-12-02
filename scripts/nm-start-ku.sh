@@ -74,6 +74,9 @@ cd ${KU_DIR}
 logmsg "I" "Starting Kobo UNCaGED" 1000
 KU_RESULTFILE="$KU_RESULT" $KU_BIN
 KU_RES=$?
+# Get everything KU wrote (books, settings, log) onto the disk before anything else happens. The Kobo's
+# shutdown script repairs the storage without flushing it first, which empties files still waiting in memory.
+sync
 if [ "$KU_RES" -eq 0 ] ; then
     if [ -f $KU_REPL_MD ] ; then
         logmsg "I" "Updating replacement book filesize(s)" 1000
@@ -123,4 +126,5 @@ elif [ "$KU_RES" -ne 0 ] && [ "$KU_RES" -ne 10 ] ; then
     KU_MSG="Kobo UNCaGED stopped with an error (code ${KU_RES}).<br>${KU_LOG_HINT}"
 fi
 [ "$KU_MSG" = "Finished!" ] || logmsg "E" "Kobo UNCaGED did not finish normally (exit code ${KU_RES})"
+sync
 qndb -m dlgConfirmAccept "Kobo UNCaGED" "$KU_MSG" "Continue"
