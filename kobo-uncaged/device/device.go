@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bamiaux/rez"
@@ -93,7 +94,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	k.useNDB = !disableNDB
 	if k.useNDB {
 		if k.ndbConn, err = dbus.SystemBus(); err != nil {
-			return nil, fmt.Errorf("New: failed to connect to system d-bus: %w", err)
+			return nil, fmt.Errorf("New: failed to connect to system d-bus: %v: %w", err, ErrNickelDBus)
 		}
 		k.ndbObj = k.ndbConn.Object(ndbInterface, "/nickeldbus")
 	}
@@ -114,21 +115,21 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		if err := k.ndbConn.AddMatchSignal(dbus.WithMatchObjectPath("/nickeldbus"),
 			dbus.WithMatchInterface(ndbInterface),
 			dbus.WithMatchMember("ndbViewChanged")); err != nil {
-			return nil, fmt.Errorf("New: error adding ndbViewChanged match signal: %w", err)
+			return nil, fmt.Errorf("New: error adding ndbViewChanged match signal: %v: %w", err, ErrNickelDBus)
 		}
 		k.ndbConn.Signal(k.viewSignal)
 		var currView string
 		// Note, the main reason for calling 'ndbCurrentView' here is to ensure the
 		// 'ndbViewChanged' signal is connected
 		if err = k.ndbObj.Call(ndbInterface+".ndbCurrentView", 0).Store(&currView); err != nil {
-			return nil, fmt.Errorf("New: failed to get current view: %w", err)
+			return nil, fmt.Errorf("New: failed to get current view: %v: %w", err, ErrNickelDBus)
 		}
 		if strings.HasSuffix(currView, "PowerView") {
-			return nil, fmt.Errorf("New: currently in sleep mode. Aborting")
+			return nil, fmt.Errorf("New: %w. Aborting", ErrSleeping)
 		}
 		res := k.ndbObj.Call(ndbInterface+".bwmOpenBrowser", 0, true, "http://127.0.0.1:8181/")
 		if res.Err != nil {
-			return nil, fmt.Errorf("New: failed to open web browser")
+			return nil, fmt.Errorf("New: failed to open web browser: %v: %w", res.Err, ErrNickelDBus)
 		}
 		select {
 		case vs := <-k.viewSignal:
@@ -144,12 +145,15 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		case <-time.After(60 * time.Second):
 			k.BrowserOpen = false
 			k.ndbObj.Call(ndbInterface+".mwcToast", 0, 3000, "Kobo UNCaGED: Browser did not open after timeout")
-			return nil, fmt.Errorf("New: timeout waiting for browser to open")
+			return nil, fmt.Errorf("New: %w", ErrBrowserTimeout)
 		}
 		// Exit if we encounter a view changed signal from Nickel away from 'N3BrowserView'
 		go func() {
 			for v := range k.viewSignal {
 				if isBV, err := isBrowserViewSignal(v); err == nil && !isBV {
+					// Say which screen replaced KU's page: it is the only trace of why KU stopped here
+					log.Printf("Nickel left the browser for view '%v'. Exiting", v.Body[0])
+					atomic.StoreInt32(&k.leftBrowser, 1)
 					k.BrowserOpen = false
 					k.ndbObj.Call(ndbInterface+".mwcToast", 0, 3000, "Browser closed. Kobo UNCaGED exiting")
 					if k.UCExitChan != nil {
@@ -195,7 +199,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	}
 	select {
 	case <-k.exitChan:
-		return nil, fmt.Errorf("New: browser exited prematurely")
+		return nil, fmt.Errorf("New: %w", ErrBrowserClosed)
 	default:
 		return k, nil
 	}
@@ -308,7 +312,7 @@ func (k *Kobo) getKoboInfo() error {
 	if dev, ok := kobo.DeviceByID(id); ok {
 		k.Device = dev
 	} else {
-		return fmt.Errorf("New: unknown device")
+		return fmt.Errorf("New: %w (model ID %s)", ErrUnknownDevice, id)
 	}
 	k.fw = firmwareVersion(vers)
 	return nil
@@ -713,6 +717,17 @@ WHERE content.Series = c.Series;`)
 		updateSQL.writeQuery(`UPDATE content SET SeriesID=Series WHERE ContentType = 6 AND (Series IS NOT NULL OR Series <> '') AND (SeriesID IS NULL OR SeriesID <> '');`)
 	}
 	return true, nil
+}
+
+// Firmware returns the Kobo's firmware version, as read from its version file
+func (k *Kobo) Firmware() string {
+	return string(k.fw)
+}
+
+// LeftBrowser reports whether Kobo UNCaGED stopped because nickel switched away from its page
+// (the user closed the browser, or another screen opened over it).
+func (k *Kobo) LeftBrowser() bool {
+	return atomic.LoadInt32(&k.leftBrowser) == 1
 }
 
 // Close the kobo object when we're finished with it

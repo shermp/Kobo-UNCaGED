@@ -33,6 +33,23 @@ import (
 
 type cidPrefix string
 
+// KuError marks the ways Kobo UNCaGED can stop outside a calibre session. The caller tells them apart with
+// errors.Is, so it can say what happened in plain words instead of matching message text.
+type KuError string
+
+// Reasons Kobo UNCaGED can stop before or between calibre sessions
+const (
+	ErrBrowserTimeout KuError = "timeout waiting for browser to open"
+	ErrBrowserClosed  KuError = "browser exited prematurely"
+	ErrSleeping       KuError = "currently in sleep mode"
+	ErrUnknownDevice  KuError = "unknown device"
+	ErrNickelDBus     KuError = "NickelDBus did not respond"
+)
+
+func (e KuError) Error() string {
+	return string(e)
+}
+
 type firmwareVersion string
 
 // KuOptions contains some options that are required
@@ -120,6 +137,7 @@ type Kobo struct {
 	useNDB          bool
 	FinishedMsg     string
 	BrowserOpen     bool
+	leftBrowser     int32
 	doneChan        chan bool
 	startChan       chan webConfig
 	MsgChan         chan WebMsg

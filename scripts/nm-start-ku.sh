@@ -7,9 +7,14 @@ NICKEL_DB=/mnt/onboard/.kobo/KoboReader.sqlite
 
 KU_REPL_MD=${KU_DIR}/replace-book.sql
 KU_UPDATE_MD=${KU_DIR}/updated-md.sql
+# Kobo UNCaGED writes how it ended to this file, for the closing dialog. Not a .txt: nickel imports text files
+# as books when it is allowed to look into .adds
+KU_RESULT=${KU_DIR}/ku.result
 
-# Delete previous log file if it exists
-[ -f "$KU_LOGFILE" ] && rm "$KU_LOGFILE"
+# Keep the log of the previous run as <log>.1, so that the log of a run that went wrong
+# is still there after Kobo UNCaGED has been started again
+[ -n "$KU_LOGFILE" ] && [ -f "$KU_LOGFILE" ] && mv -f "$KU_LOGFILE" "${KU_LOGFILE}.1"
+[ -f "$KU_RESULT" ] && rm "$KU_RESULT"
 
 # Inport logmsg function
 . ${KU_DIR}/scripts/ku-lib.sh
@@ -67,7 +72,7 @@ logmsg "I" "Enabled loopback interface"
 cd ${KU_DIR}
 
 logmsg "I" "Starting Kobo UNCaGED" 1000
-$KU_BIN
+KU_RESULTFILE="$KU_RESULT" $KU_BIN
 KU_RES=$?
 if [ "$KU_RES" -eq 0 ] ; then
     if [ -f $KU_REPL_MD ] ; then
@@ -100,5 +105,22 @@ ip link set lo down
 logmsg "I" "Disabled loopback interface"
 
 # End with a confirmation dialog. Saves the user having to keep an eagle eye on the screen
-# to know when KU has finished.
-qndb -m dlgConfirmAccept "Kobo UNCaGED" "Finished!" "Continue"
+# to know when KU has finished. If KU did not finish normally, the dialog says what happened
+# and what to try, instead of "Finished!". The dialog shows its text as rich text: a line break
+# is "<br>", and "&" and "<" in the message have to be escaped.
+KU_LOG_HINT=""
+[ -n "$KU_LOGFILE" ] && KU_LOG_HINT="<br>Details are in the log file: ${KU_LOGFILE#/mnt/onboard/}"
+KU_MSG="Finished!"
+if [ -f "$KU_RESULT" ] ; then
+    case "$(sed -n 1p "$KU_RESULT")" in
+        ok|exited) ;;
+        *)
+            KU_MSG="$(sed -n '2,$p' "$KU_RESULT" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' | awk '{printf "%s<br>", $0}')${KU_LOG_HINT}"
+            ;;
+    esac
+elif [ "$KU_RES" -ne 0 ] && [ "$KU_RES" -ne 10 ] ; then
+    # No result file: an older or crashed 'ku'
+    KU_MSG="Kobo UNCaGED stopped with an error (code ${KU_RES}).<br>${KU_LOG_HINT}"
+fi
+[ "$KU_MSG" = "Finished!" ] || logmsg "E" "Kobo UNCaGED did not finish normally (exit code ${KU_RES})"
+qndb -m dlgConfirmAccept "Kobo UNCaGED" "$KU_MSG" "Continue"
