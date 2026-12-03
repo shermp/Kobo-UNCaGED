@@ -70,6 +70,17 @@ If you want to uninstall NickelDBus as well, delete the `.adds/nickeldbus` file.
 
 Have Fun!
 
+### If something goes wrong
+If KU could not finish, the closing dialog says what happened and what to try, instead of **Finished**.
+
+KU keeps its logs in the `.adds/kobo-uncaged` directory. Connect your Kobo over USB to read them:
+
+* `ku.log` is the log of the last run: what KU connected to and how long that took, what Calibre sent, and why KU stopped.
+* `ku.log.1` is the log of the run before that.
+* `ku-prereq.log` only exists if a check made before KU starts has failed, such as NickelDBus not being installed. If your Kobo restarts every time you launch KU, this file says what was missing.
+
+Please attach these files when you report a problem. They hold the name of your Calibre library and the network addresses of your Kobo and computer. They do not hold passwords, and they name a book only when something went wrong with that book. With the `Enable Debug` option ticked, the log holds much more, including details of every book transferred.
+
 ## Build Steps
 
 If you want to build Kobo-UNCaGED for yourself, this is how you do it.
