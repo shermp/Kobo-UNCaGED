@@ -72,8 +72,15 @@ logmsg "I" "Enabled loopback interface"
 cd ${KU_DIR}
 
 logmsg "I" "Starting Kobo UNCaGED" 1000
-KU_RESULTFILE="$KU_RESULT" $KU_BIN
+# Anything 'ku' prints as an error goes to the log as well: if it crashes, that is the only place
+# the reason appears.
+if [ -n "$KU_LOGFILE" ] ; then
+    KU_RESULTFILE="$KU_RESULT" $KU_BIN 2>>"$KU_LOGFILE"
+else
+    KU_RESULTFILE="$KU_RESULT" $KU_BIN
+fi
 KU_RES=$?
+logmsg "I" "Kobo UNCaGED exited with code ${KU_RES}"
 # Get everything KU wrote (books, settings, log) onto the disk before anything else happens. The Kobo's
 # shutdown script repairs the storage without flushing it first, which empties files still waiting in memory.
 sync

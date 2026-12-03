@@ -160,6 +160,7 @@ func mainWithErrCode() returnCode {
 }
 func main() {
 	rc := mainWithErrCode()
+	log.Printf("Exiting with code %d (result: %s)", rc, lastResult.Status)
 	writeResult(lastResult)
 	os.Exit(int(rc))
 }

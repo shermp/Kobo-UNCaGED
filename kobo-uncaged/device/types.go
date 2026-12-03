@@ -64,6 +64,21 @@ type KuOptions struct {
 	ExcludeFormats  []string                `json:"excludeFormats"`
 }
 
+// Summary describes the settings in one line, for the log. Passwords are not part of the settings.
+func (o *KuOptions) Summary() string {
+	conn := "find calibre on the network"
+	if o.DirectConnIndex >= 0 && o.DirectConnIndex < len(o.DirectConn) {
+		dc := o.DirectConn[o.DirectConnIndex]
+		conn = fmt.Sprintf("direct connection to %s:%d", dc.Host, dc.TCPPort)
+	}
+	excluded := "none"
+	if len(o.ExcludeFormats) > 0 {
+		excluded = strings.Join(o.ExcludeFormats, " ")
+	}
+	return fmt.Sprintf("%s; prefer kepub: %v; use SD card: %v; covers: %s; formats not accepted: %s; debug log: %v",
+		conn, o.PreferKepub, o.PreferSDCard, o.Thumbnail.GenerateLevel, excluded, o.EnableDebug)
+}
+
 // KuLibOptions contains per-library options
 type KuLibOptions struct {
 	SubtitleColumn string `json:"subtitleColumn"`
@@ -138,6 +153,7 @@ type Kobo struct {
 	FinishedMsg     string
 	BrowserOpen     bool
 	leftBrowser     int32
+	mdSource        string // where the book metadata read at start-up came from, for the log
 	doneChan        chan bool
 	startChan       chan webConfig
 	MsgChan         chan WebMsg

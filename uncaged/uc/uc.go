@@ -75,20 +75,27 @@ func New(client Client, enableDebug bool) (*calConn, error) {
 	if c.clientOpts.DirectConnect.Host != "" && c.clientOpts.DirectConnect.TCPPort > 0 {
 		ip := net.ParseIP(c.clientOpts.DirectConnect.Host)
 		if ip == nil {
-			hosts, err := net.LookupHost(c.clientOpts.DirectConnect.Host)
+			name := c.clientOpts.DirectConnect.Host
+			hosts, err := net.LookupHost(name)
 			if err != nil {
 				return nil, fmt.Errorf("New: unable to resolve direct connection host: %w", err)
 			}
 			c.clientOpts.DirectConnect.Host = hosts[0]
+			c.infoPrintf("The name '%s' is address %s", name, hosts[0])
 		}
 		c.calibreInstance = c.clientOpts.DirectConnect
 	} else {
 		// Calibre listens for a 'hello' UDP packet on the following
 		// five ports. We try all five ports concurrently
 		c.client.UpdateStatus(SearchingCalibre, -1)
+		searchStart := time.Now()
 		instances, err := calibre.DiscoverSmartDevice(c)
 		if err != nil {
 			return nil, fmt.Errorf("New: error getting calibre instances: %w", err)
+		}
+		c.infoPrintf("Searched the network for calibre for %s: found %d", shortDuration(time.Since(searchStart)), len(instances))
+		for _, inst := range instances {
+			c.infoPrintf("  calibre '%s' at %s:%d", inst.Name, inst.Host, inst.TCPPort)
 		}
 		if len(instances) == 0 {
 			return nil, fmt.Errorf("New: Could not find calibre instance: %w", CalibreNotFound)
@@ -188,17 +195,20 @@ func (c *calConn) Start() (err error) {
 		return fmt.Errorf("Start: establishing connection failed: %w", err)
 	}
 	defer c.tcpConn.Close()
+	c.stats.connectedAt = time.Now()
+	defer c.logSummary()
 	// Connect to Calibre
 	// Keep reading untill the connection is closed
 	for {
 		go c.readDecodeCalibrePayloadChan(calPl)
 		select {
 		case <-exitChan:
+			c.infoPrintf("The session was ended from the device")
 			return nil
 		case pl := <-calPl:
 			if pl.err != nil {
 				if pl.err == io.EOF {
-					c.LogPrintf("TCP Connection Closed")
+					c.infoPrintf("calibre closed the connection")
 					return nil
 				}
 				return fmt.Errorf("Start: packet reading failed: %w", pl.err)
@@ -244,8 +254,11 @@ func (c *calConn) Start() (err error) {
 			}
 			if err != nil {
 				if err == io.EOF {
+					c.infoPrintf("calibre closed the connection")
 					return nil
 				}
+				// Which request failed is the first thing to know, and the error itself does not always say
+				c.infoPrintf("Failed while handling calibre's request %s", pl.op)
 				return fmt.Errorf("Start: exiting with error: %w", err)
 			}
 		}
@@ -256,6 +269,46 @@ func (c *calConn) LogPrintf(format string, a ...interface{}) {
 	if c.debug {
 		c.client.LogPrintf(Debug, "[DEBUG] "+format, a...)
 	}
+}
+
+// infoPrintf logs the steps of a session. Unlike LogPrintf it does not need debug logging switched on,
+// so it is kept to a few lines per session and never names a book.
+func (c *calConn) infoPrintf(format string, a ...interface{}) {
+	c.client.LogPrintf(Info, format, a...)
+}
+
+// logSummary logs what was done in the session, however it ended
+func (c *calConn) logSummary() {
+	c.infoPrintf("Session lasted %s: %d book(s) on the device at the start, %d received (%s), %d deleted, %d sent to calibre, metadata updated for %d",
+		shortDuration(time.Since(c.stats.connectedAt)), c.stats.booksOnDevice, c.stats.booksReceived, formatBytes(c.stats.bytesReceived),
+		c.stats.booksDeleted, c.stats.booksSent, c.stats.metadataUpdated)
+}
+
+// shortDuration writes a duration for the log: "under 1 ms", "35 ms", "2.4 s", "1 min 45 s"
+func shortDuration(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return "under 1 ms"
+	case d < time.Second:
+		return fmt.Sprintf("%d ms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.1f s", d.Seconds())
+	}
+	d = d.Round(time.Second)
+	return fmt.Sprintf("%d min %d s", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// formatBytes writes a size the way a person reads it
+func formatBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f kB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 func (c *calConn) decodeCalibrePayload(payload []byte) (calOpCode, json.RawMessage, error) {
@@ -318,10 +371,14 @@ func (c *calConn) setTCPDeadline() {
 func (c *calConn) establishTCP() error {
 	var err error
 	// Connect to Calibre
+	dialStart := time.Now()
+	c.infoPrintf("Connecting to calibre at %s:%d", c.calibreInstance.Host, c.calibreInstance.TCPPort)
 	c.tcpConn, err = c.calibreInstance.Connect()
 	if err != nil {
+		c.infoPrintf("No connection after %s", shortDuration(time.Since(dialStart)))
 		return fmt.Errorf("establishTCP: %w", err)
 	}
+	c.infoPrintf("Connected to calibre after %s", shortDuration(time.Since(dialStart)))
 	c.setTCPDeadline()
 	c.tcpReader = bufio.NewReader(c.tcpConn)
 	return nil
@@ -471,10 +528,13 @@ func (c *calConn) handleMessage(data json.RawMessage) error {
 		c.writeTCP([]byte(c.okStr))
 		c.tcpConn.Close()
 		// Ask the user for a password
+		// (the first request never carries the password, so this line appears once in every session with a password)
+		c.infoPrintf("calibre asks for the password; getting it and connecting again")
 		if c.serverPassword, err = c.client.GetPassword(c.calibreInfo); err != nil {
 			return fmt.Errorf("handleMessage: error retrieving password: %w", err)
 		}
 		if c.serverPassword == "" {
+			c.infoPrintf("No password was given")
 			c.client.UpdateStatus(EmptyPasswordReceived, -1)
 			return NoPassword
 		}
@@ -488,6 +548,8 @@ func (c *calConn) getInitInfo(data json.RawMessage) error {
 	if err := json.Unmarshal(data, &c.calibreInfo); err != nil {
 		return fmt.Errorf("getInitInfo: error decoding calibre data: %w", err)
 	}
+	c.infoPrintf("calibre %s, library '%s', password %s", versionString(c.calibreInfo.CalibreVersion),
+		c.calibreInfo.CurrentLibraryName, map[bool]string{true: "required", false: "not required"}[c.calibreInfo.PasswordChallenge != ""])
 	extPathLen := make(map[string]int)
 	for _, e := range c.clientOpts.SupportedExt {
 		extPathLen[e] = 38
@@ -565,6 +627,7 @@ func (c *calConn) getBookCount(data json.RawMessage) error {
 	}
 	len := c.ucdb.length()
 	bc := BookCountSend{Count: len, WillStream: true, WillScan: true}
+	listStart := time.Now()
 	// when setting "willUseCachedMetadata" to true, Calibre is expecting a list
 	// of books with abridged metadata (the contents of the bookCountDetails struct)
 	if bcOpts.WillUseCachedMetadata {
@@ -603,6 +666,10 @@ func (c *calConn) getBookCount(data json.RawMessage) error {
 			}
 		}
 	}
+	c.stats.booksOnDevice = bc.Count
+	c.infoPrintf("Sent calibre the list of the %d book(s) on the device in %s (%s); waiting for calibre",
+		bc.Count, shortDuration(time.Since(listStart)),
+		map[bool]string{true: "short list, calibre has the details cached", false: "full details"}[bcOpts.WillUseCachedMetadata])
 	// Calibre can take a while to process large book lists (hundreds to thousands of books).
 	// The standard deadline is long enough for that.
 	c.setTCPDeadline()
@@ -618,6 +685,7 @@ func (c *calConn) resendMetadataList(bookList []BookID) error {
 	if mdIter.Count() == 0 {
 		return c.writeTCP([]byte(c.okStr))
 	}
+	c.infoPrintf("calibre asked for the full details of %d book(s)", mdIter.Count())
 	for mdIter.Next() {
 		md, err := mdIter.Get()
 		if err != nil {
@@ -645,8 +713,10 @@ func (c *calConn) updateDeviceMetadata(data json.RawMessage) error {
 	}
 	// Double check that there will be new metadata incoming
 	if bld.Count == 0 {
+		c.infoPrintf("calibre has no metadata changes to send")
 		return nil
 	}
+	c.infoPrintf("calibre is sending changed metadata for %d book(s)", bld.Count)
 	// We read exactly 'count' metadata packets
 	md := make([]CalibreBookMeta, bld.Count)
 	for i := 0; i < bld.Count; i++ {
@@ -670,6 +740,7 @@ func (c *calConn) updateDeviceMetadata(data json.RawMessage) error {
 		md[i] = bkMD.Data
 	}
 	c.client.UpdateMetadata(md)
+	c.stats.metadataUpdated += bld.Count
 	return nil
 }
 
@@ -694,6 +765,9 @@ func (c *calConn) sendBook(data json.RawMessage) (err error) {
 	c.LogPrintf("Send Book detail is: %+v\n", bookDet)
 	if bookDet.ThisBook == 0 {
 		c.client.UpdateStatus(ReceivingBook, 0)
+		c.infoPrintf("calibre is sending %d book(s)", bookDet.TotalBooks)
+		c.stats.batchStart = time.Now()
+		c.stats.batchBytes = 0
 	}
 	lastBook := false
 	if bookDet.ThisBook == (bookDet.TotalBooks - 1) {
@@ -721,10 +795,20 @@ func (c *calConn) sendBook(data json.RawMessage) (err error) {
 	c.tcpDeadline.altDuration = time.Duration(int(float64(bookDet.Length)/float64(102400)+1)*2) * time.Second
 	c.setTCPDeadline()
 	if err = c.client.SaveBook(bookDet.Metadata, c.tcpReader, bookDet.Length, lastBook); err != nil {
+		// The one place a book is named in the log: the book that could not be saved
+		c.infoPrintf("Book %d of %d could not be saved (%s, %s); %d of this run were saved before it",
+			bookDet.ThisBook+1, bookDet.TotalBooks, bookDet.Lpath, formatBytes(int64(bookDet.Length)), bookDet.ThisBook)
 		return fmt.Errorf("sendBook: client error saving book: %w", err)
 	}
 	c.setTCPDeadline()
 	c.ucdb.addEntry(bookDet.Metadata)
+	c.stats.booksReceived++
+	c.stats.bytesReceived += int64(bookDet.Length)
+	c.stats.batchBytes += int64(bookDet.Length)
+	if lastBook {
+		c.infoPrintf("Received %d book(s), %s, in %s", bookDet.TotalBooks, formatBytes(c.stats.batchBytes),
+			shortDuration(time.Since(c.stats.batchStart)))
+	}
 	progress := ((bookDet.ThisBook + 1) * 100) / bookDet.TotalBooks
 	c.client.UpdateStatus(ReceivingBook, progress)
 	return nil
@@ -741,6 +825,7 @@ func (c *calConn) deleteBook(data json.RawMessage) error {
 		return fmt.Errorf("deleteBook: error decoding delbooks: %w", err)
 	}
 	c.client.UpdateStatus(DeletingBook, 0)
+	c.infoPrintf("calibre asked to delete %d book(s)", len(delBooks.Lpaths))
 	for i, lp := range delBooks.Lpaths {
 		_, bd, err := c.ucdb.find(Lpath, lp)
 		if err != nil {
@@ -753,6 +838,7 @@ func (c *calConn) deleteBook(data json.RawMessage) error {
 		payload := buildJSONpayload(map[string]string{"uuid": bd.UUID}, ok)
 		c.writeTCP(payload)
 		c.ucdb.removeEntry(Lpath, lp)
+		c.stats.booksDeleted++
 		progress := ((i + 1) * 100) / len(delBooks.Lpaths)
 		c.client.UpdateStatus(DeletingBook, progress)
 	}
@@ -798,5 +884,22 @@ func (c *calConn) getBook(data json.RawMessage) error {
 	}
 	bk.Close()
 	c.setTCPDeadline()
+	c.stats.booksSent++
+	c.infoPrintf("Sent a book to calibre (%s)", formatBytes(len))
 	return nil
+}
+
+// versionString writes calibre's version, which arrives as a list of numbers
+func versionString(v []int) string {
+	if len(v) == 0 {
+		return "(version not given)"
+	}
+	out := ""
+	for i, n := range v {
+		if i > 0 {
+			out += "."
+		}
+		out += strconv.Itoa(n)
+	}
+	return out
 }

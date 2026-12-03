@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bamiaux/rez"
@@ -97,6 +98,12 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 			return nil, fmt.Errorf("New: failed to connect to system d-bus: %v: %w", err, ErrNickelDBus)
 		}
 		k.ndbObj = k.ndbConn.Object(ndbInterface, "/nickeldbus")
+		var ndbVers string
+		if err := k.ndbObj.Call(ndbInterface+".ndbVersion", 0).Store(&ndbVers); err == nil {
+			log.Printf("NickelDBus version %s", ndbVers)
+		} else {
+			log.Printf("NickelDBus did not give its version: %v", err)
+		}
 	}
 	k.doneChan = make(chan bool)
 	k.MsgChan = make(chan WebMsg)
@@ -127,6 +134,8 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		if strings.HasSuffix(currView, "PowerView") {
 			return nil, fmt.Errorf("New: %w. Aborting", ErrSleeping)
 		}
+		log.Printf("Asking the Kobo to open its browser (current screen: %s). The Kobo connects to Wi-Fi first if needed", currView)
+		browserStart := time.Now()
 		res := k.ndbObj.Call(ndbInterface+".bwmOpenBrowser", 0, true, "http://127.0.0.1:8181/")
 		if res.Err != nil {
 			return nil, fmt.Errorf("New: failed to open web browser: %v: %w", res.Err, ErrNickelDBus)
@@ -141,6 +150,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 				k.BrowserOpen = false
 				return nil, fmt.Errorf("New: expected 'N3BrowserView', got '%s'", vs.Body[0].(string))
 			}
+			log.Printf("Browser opened after %s", time.Since(browserStart).Round(time.Millisecond))
 		// Give the user some time to connect to Wifi if required
 		case <-time.After(60 * time.Second):
 			k.BrowserOpen = false
@@ -166,6 +176,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 			}
 		}()
 	}
+	log.Println("Waiting for Start (or Exit) on Kobo UNCaGED's page")
 	select {
 	case opt := <-k.startChan:
 		if opt.err != nil {
@@ -173,10 +184,12 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		}
 		k.KuConfig = &opt.Opts
 		k.KuConfig.Thumbnail.SetRezFilter()
+		log.Printf("Start pressed. Settings: %s", k.KuConfig.Summary())
 		if err = k.SaveUserOptions(); err != nil {
 			return nil, fmt.Errorf("New: failed to save updated config options to file: %w", err)
 		}
 	case <-k.exitChan:
+		log.Println("Exit pressed, or the page was closed, before a session was started")
 		// Give the client time to request and render the final exit page before quitting
 		time.Sleep(500 * time.Millisecond)
 		return nil, nil
@@ -188,9 +201,12 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	}
 	k.WebSend(WebMsg{ShowMessage: "Reading Metadata", Progress: -1})
 	log.Println("Reading Metadata")
+	mdStart := time.Now()
 	if err = k.readMDfile(); err != nil {
 		return nil, fmt.Errorf("New: failed to read metadata file: %w", err)
 	}
+	log.Printf("Read the metadata of %d book(s) in %s (%s)", len(k.MetadataMap), time.Since(mdStart).Round(time.Millisecond), k.mdSource)
+	log.Printf("Storage: %s, %s", k.BKRootDir, freeSpaceString(k.BKRootDir))
 	log.Println("Reading password cache")
 	// Failing to retrieve the password cache isn't fatal. The user will be asked
 	// for their password if required.
@@ -244,9 +260,12 @@ func (k *Kobo) GetPassword(calUUID, calLibName string) string {
 	}
 	k.PassCache[calUUID].Attempts++
 	if k.PassCache[calUUID].Attempts > 1 || k.PassCache[calUUID].Password == "" {
+		log.Printf("Asking for calibre's password on the Kobo (attempt %d; no saved password, or the saved one was not accepted)", k.PassCache[calUUID].Attempts)
 		k.WebSend(WebMsg{GetPassword: true})
 		k.AuthChan <- k.PassCache[calUUID]
 		k.PassCache[calUUID] = <-k.AuthChan
+	} else {
+		log.Println("Using the password saved for this calibre library")
 	}
 	return k.PassCache[calUUID].Password
 }
@@ -258,6 +277,7 @@ func (k *Kobo) GetCalibreInstance(calInstances []uc.CalInstance) uc.CalInstance 
 		return calInstances[0]
 	}
 	k.calInstances = calInstances
+	log.Printf("%d calibre instances found; asking on the Kobo which one to use", len(calInstances))
 	k.WebSend(WebMsg{GetCalInstance: true})
 	return <-k.calInstChan
 }
@@ -527,7 +547,18 @@ func (k *Kobo) readMDfile() error {
 		k.MetadataMap[cid] = m
 	}
 	k.DebugLogPrintf("Skipped parsing epub/kepub for %d of %d books", dbMetaNotReqCount, len(k.MetadataMap))
+	k.mdSource = fmt.Sprintf("%d from calibre's metadata file on the Kobo, %d from the Kobo's database and the book files",
+		dbMetaNotReqCount, len(k.MetadataMap)-dbMetaNotReqCount)
 	return err
+}
+
+// freeSpaceString says how much room is left where books are saved, for the log
+func freeSpaceString(dir string) string {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &fs); err != nil {
+		return "free space unknown (" + err.Error() + ")"
+	}
+	return fmt.Sprintf("%.1f GB free", float64(fs.Bavail)*float64(fs.Bsize)/(1<<30))
 }
 
 // WriteMDfile writes metadata to file
@@ -635,14 +666,27 @@ func (k *Kobo) SaveCoverImage(contentID string, size image.Point, imgB64 string,
 func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 	var err error
 	updateMetadata := false
+	newBooks, updatedBooks := 0, 0
 	for _, m := range k.MetadataMap {
 		if m.NewBook || m.UpdatedBook {
 			updateMetadata = true
 		}
+		if m.NewBook {
+			newBooks++
+		} else if m.UpdatedBook {
+			updatedBooks++
+		}
 	}
 	if !updateMetadata {
+		log.Println("No new or changed books: the Kobo's database is left as it is")
 		return false, nil
 	}
+	subtitleCol := "none chosen, subtitles are left alone"
+	if field, exists := k.KuConfig.LibOptions[k.LibInfo.LibraryUUID]; exists && field.SubtitleColumn != "" {
+		subtitleCol = field.SubtitleColumn
+	}
+	log.Printf("%d new and %d changed book(s). Series and description of all %d books will be written to the Kobo's database after the rescan (calibre library '%s'; subtitle column: %s)",
+		newBooks, updatedBooks, len(k.MetadataMap), k.LibInfo.LibraryName, subtitleCol)
 	updateSQL, err := newSQLWriter(filepath.Join(k.BKRootDir, kuUpdatedSQL))
 	if err != nil {
 		return false, fmt.Errorf("WriteUpdatedMetadataSQL: failed to create SQL writer: %w", err)

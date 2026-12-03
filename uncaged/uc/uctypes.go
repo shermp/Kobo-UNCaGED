@@ -23,6 +23,7 @@ package uc
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -80,6 +81,24 @@ const (
 	setCalibreDeviceName  calOpCode = 2
 	totalSpace            calOpCode = 4
 )
+
+// opNames are calibre's own names for its requests, for the log
+var opNames = map[calOpCode]string{
+	noop: "NOOP", ok: "OK", bookDone: "BOOK_DONE", calibreBusy: "CALIBRE_BUSY", setLibraryInfo: "SET_LIBRARY_INFO",
+	deleteBook: "DELETE_BOOK", displayMessage: "DISPLAY_MESSAGE", freeSpace: "FREE_SPACE",
+	getBookFileSegment: "GET_BOOK_FILE_SEGMENT", getBookMetadata: "GET_BOOK_METADATA", getBookCount: "GET_BOOK_COUNT",
+	getDeviceInformation: "GET_DEVICE_INFORMATION", getInitializationInfo: "GET_INITIALIZATION_INFO",
+	sendBooklists: "SEND_BOOKLISTS", sendBook: "SEND_BOOK", sendBookMetadata: "SEND_BOOK_METADATA",
+	setCalibreDeviceInfo: "SET_CALIBRE_DEVICE_INFO", setCalibreDeviceName: "SET_CALIBRE_DEVICE_NAME", totalSpace: "TOTAL_SPACE",
+}
+
+// String gives the request's name and number
+func (o calOpCode) String() string {
+	if name, ok := opNames[o]; ok {
+		return fmt.Sprintf("%s (%d)", name, int(o))
+	}
+	return fmt.Sprintf("unknown request (%d)", int(o))
+}
 
 // Calibre essage codes
 const (
@@ -214,6 +233,21 @@ type calConn struct {
 	client        Client
 	transferCount int
 	debug         bool
+	stats         sessionStats
+}
+
+// sessionStats counts what happened during a session, for the log
+type sessionStats struct {
+	connectedAt     time.Time
+	booksOnDevice   int
+	booksReceived   int
+	bytesReceived   int64
+	booksSent       int
+	booksDeleted    int
+	metadataUpdated int
+	// The current run of books calibre is sending
+	batchStart time.Time
+	batchBytes int64
 }
 
 type calPayload struct {
