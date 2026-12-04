@@ -29,9 +29,6 @@ github.com/pgaskin/koboutils/v2 v2.2.1-0.20240526061659-3392decd542a h1:l9T72gdw
 github.com/pgaskin/koboutils/v2 v2.2.1-0.20240526061659-3392decd542a/go.mod h1:VZgKQWcGI6jHpGKN+RJ34Xm6IZjuY8nauqYLrSfruo4=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/shermp/UNCaGED v0.7.3 h1:HTNEussI0H9Wh8q/ps3VsykWkFHk4s+QcwaKy8642Vo=
-github.com/shermp/UNCaGED v0.7.3/go.mod h1:T31e1xhY6gznBiL0R24kxaRiYlU7PNIrUJd5JsIr0n8=
-github.com/slongfield/pyfmt v0.0.0-20180124071345-020a7cb18bca/go.mod h1:41QiOYlRDMkcA4GnlnV0jfYUyqxKHYnUeaQRAvpezw8=
 github.com/slongfield/pyfmt v0.0.0-20220222012616-ea85ff4c361f h1:Z2cODYsUxQPofhpYRMQVwWz4yUVpHF+vPi+eUdruUYI=
 github.com/slongfield/pyfmt v0.0.0-20220222012616-ea85ff4c361f/go.mod h1:JqzWyvTuI2X4+9wOHmKSQCYxybB/8j6Ko43qVmXDuZg=
 github.com/stretchr/objx v0.1.0 h1:4G4v2dO3VZwixGIRoQ5Lfboy6nUhCyYzaqnIAPPhYs4=

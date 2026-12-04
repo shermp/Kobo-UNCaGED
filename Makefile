@@ -63,7 +63,7 @@ override ARCHIVE_FILES := \
 # Get a list of source files only from the above list
 override ARCHIVE_SRCS := $(foreach pair,$(ARCHIVE_FILES),$(word 1,$(subst :, ,$(pair))))
 
-override KU_SRC := $(wildcard kobo-uncaged/*.go kobo-uncaged/device/*.go kobo-uncaged/kunc/*.go kobo-uncaged/util/*.go)
+override KU_SRC := $(wildcard kobo-uncaged/*.go kobo-uncaged/device/*.go kobo-uncaged/kunc/*.go kobo-uncaged/util/*.go uncaged/uc/*.go uncaged/calibre/*.go)
 # Gets the current version of the repository. This version gets embedded in the KU binary at compile time.
 override KU_VERS := $(shell git describe --tags)
 

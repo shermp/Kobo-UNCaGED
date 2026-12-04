@@ -27,7 +27,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/julienschmidt/httprouter"
 	"github.com/pgaskin/koboutils/v2/kobo"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 	"github.com/unrolled/render"
 )
 
