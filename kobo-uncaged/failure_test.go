@@ -40,6 +40,13 @@ func TestExplain(t *testing.T) {
 			&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded})), "sent nothing for too long"},
 		{"reset", fmt.Errorf("writeTCP: write to tcp connection failed: %w",
 			&net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.ECONNRESET)}), "was cut"},
+		{"disk full", fmt.Errorf("sendBook: client error saving book: %w", fmt.Errorf("SaveBook: error writing ebook to file: %w",
+			&os.PathError{Op: "write", Path: "/mnt/onboard/a.epub", Err: syscall.ENOSPC})), "storage could not be written to"},
+		{"read-only storage", fmt.Errorf("SaveBook: error opening ebook file: %w",
+			&os.PathError{Op: "open", Path: "/mnt/onboard/a.epub", Err: syscall.EROFS}), "storage could not be written to"},
+		{"file not permitted", fmt.Errorf("SaveBook: error making book directories: %w",
+			&os.PathError{Op: "mkdir", Path: "/mnt/onboard/a", Err: syscall.EACCES}), "storage could not be written to"},
+		{"network not permitted", dialErr(syscall.EACCES), "permission denied"},
 		{"something else", fmt.Errorf("New: failed to read metadata file: %w", errors.New("readMDfile: unexpected first JSON token. '[' expected")), "'[' expected"},
 	}
 	for _, c := range cases {
@@ -50,6 +57,24 @@ func TestExplain(t *testing.T) {
 		if advice == "" {
 			t.Errorf("%s: no advice given", c.name)
 		}
+	}
+}
+
+// The closing message is shown as HTML on KU's page: text from outside must not become markup there
+func TestFinishedText(t *testing.T) {
+	summary, advice := explain(fmt.Errorf("New: unable to resolve direct connection host: %w",
+		&net.DNSError{Err: "no such host", Name: `<img src=x onerror=alert(1)>`, IsNotFound: true}))
+	r := result{Status: "failed", Summary: summary, Advice: advice}
+	page := finishedText(r, true)
+	if strings.Contains(page, "<img") || !strings.Contains(page, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Errorf("text from outside is not escaped for the page: %q", page)
+	}
+	if strings.Count(page, "<") != 2 || !strings.Contains(page, "<br><br>") {
+		t.Errorf("the only markup should be the one line break pair: %q", page)
+	}
+	plain := finishedText(r, false)
+	if !strings.Contains(plain, "<img src=x onerror=alert(1)>") || strings.Contains(plain, "<br>") || !strings.Contains(plain, "\n\n") {
+		t.Errorf("outside the browser the text should be plain: %q", plain)
 	}
 }
 

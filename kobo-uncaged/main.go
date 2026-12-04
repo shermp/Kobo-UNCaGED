@@ -54,7 +54,7 @@ func returncodeFromError(err error, k *device.Kobo) returnCode {
 		if k == nil {
 			return genericError
 		}
-		k.FinishedMsg = lastResult.Summary + "<br><br>" + lastResult.Advice
+		k.FinishedMsg = finishedText(lastResult, k.BrowserOpen)
 		rc = genericError
 		var calErr uc.CalError
 		if errors.As(err, &calErr) {

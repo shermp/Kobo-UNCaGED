@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"os"
@@ -26,6 +27,21 @@ type result struct {
 
 // lastResult is the result of this run. It starts as a failure so that a crash is not reported as success.
 var lastResult = result{Status: "failed", Summary: "Kobo UNCaGED stopped unexpectedly."}
+
+const (
+	storageSummary = "The Kobo's storage could not be written to."
+	storageAdvice  = "Check the free space on the Kobo, then restart it and try again."
+)
+
+// finishedText is the closing message for a failed run. KU's page shows it as HTML, so the text is escaped
+// there: it can hold words from outside, such as a computer name typed into a direct connection or the text
+// of an error. Outside the browser it is shown as plain text.
+func finishedText(r result, inBrowser bool) string {
+	if !inBrowser {
+		return r.Summary + "\n\n" + r.Advice
+	}
+	return html.EscapeString(r.Summary) + "<br><br>" + html.EscapeString(r.Advice)
+}
 
 // explain turns an error into words for the user. The technical error text still goes to the log.
 func explain(err error) (summary, advice string) {
@@ -69,6 +85,13 @@ func explain(err error) (summary, advice string) {
 			"Use the computer's IP address in the direct connection instead, and check that the Kobo is connected to Wi-Fi."
 	case errors.As(err, &errno):
 		switch errno {
+		case syscall.ENOSPC, syscall.EROFS:
+			return storageSummary, storageAdvice
+		case syscall.EACCES, syscall.EPERM:
+			// "Not permitted" from a file is the storage; from the network it is something else, left to the end
+			if opErr == nil {
+				return storageSummary, storageAdvice
+			}
 		case syscall.ENETUNREACH, syscall.ENETDOWN:
 			return "The Kobo is not connected to a network.", "Connect the Kobo to Wi-Fi and start Kobo UNCaGED again."
 		case syscall.ECONNREFUSED:
@@ -95,7 +118,7 @@ func explain(err error) (summary, advice string) {
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "The connection to calibre was cut in the middle of a transfer.", "calibre was closed, or the Wi-Fi connection dropped. Try again."
 	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EROFS):
-		return "The Kobo's storage could not be written to.", "Check the free space on the Kobo, then restart it and try again."
+		return storageSummary, storageAdvice
 	}
 	// Unknown: give the last, most specific part of the technical message rather than nothing
 	msg := err.Error()
