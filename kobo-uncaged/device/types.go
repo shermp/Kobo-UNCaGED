@@ -27,11 +27,28 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/julienschmidt/httprouter"
 	"github.com/pgaskin/koboutils/v2/kobo"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 	"github.com/unrolled/render"
 )
 
 type cidPrefix string
+
+// KuError marks the ways Kobo UNCaGED can stop outside a calibre session. The caller tells them apart with
+// errors.Is, so it can say what happened in plain words instead of matching message text.
+type KuError string
+
+// Reasons Kobo UNCaGED can stop before or between calibre sessions
+const (
+	ErrBrowserTimeout KuError = "timeout waiting for browser to open"
+	ErrBrowserClosed  KuError = "browser exited prematurely"
+	ErrSleeping       KuError = "currently in sleep mode"
+	ErrUnknownDevice  KuError = "unknown device"
+	ErrNickelDBus     KuError = "NickelDBus did not respond"
+)
+
+func (e KuError) Error() string {
+	return string(e)
+}
 
 type firmwareVersion string
 
@@ -45,6 +62,21 @@ type KuOptions struct {
 	DirectConnIndex int                     `json:"directConnIndex"`
 	DirectConn      []uc.CalInstance        `json:"directConn"`
 	ExcludeFormats  []string                `json:"excludeFormats"`
+}
+
+// Summary describes the settings in one line, for the log. Passwords are not part of the settings.
+func (o *KuOptions) Summary() string {
+	conn := "find calibre on the network"
+	if o.DirectConnIndex >= 0 && o.DirectConnIndex < len(o.DirectConn) {
+		dc := o.DirectConn[o.DirectConnIndex]
+		conn = fmt.Sprintf("direct connection to %s:%d", dc.Host, dc.TCPPort)
+	}
+	excluded := "none"
+	if len(o.ExcludeFormats) > 0 {
+		excluded = strings.Join(o.ExcludeFormats, " ")
+	}
+	return fmt.Sprintf("%s; prefer kepub: %v; use SD card: %v; covers: %s; formats not accepted: %s; debug log: %v",
+		conn, o.PreferKepub, o.PreferSDCard, o.Thumbnail.GenerateLevel, excluded, o.EnableDebug)
 }
 
 // KuLibOptions contains per-library options
@@ -120,6 +152,8 @@ type Kobo struct {
 	useNDB          bool
 	FinishedMsg     string
 	BrowserOpen     bool
+	leftBrowser     int32
+	mdSource        string // where the book metadata read at start-up came from, for the log
 	doneChan        chan bool
 	startChan       chan webConfig
 	MsgChan         chan WebMsg

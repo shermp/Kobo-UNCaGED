@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bamiaux/rez"
@@ -27,8 +29,8 @@ import (
 	"github.com/kapmahc/epub"
 	"github.com/pgaskin/koboutils/v2/kobo"
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/util"
-	"github.com/shermp/UNCaGED/calibre"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/calibre"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 const koboDBpath = ".kobo/KoboReader.sqlite"
@@ -93,9 +95,15 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	k.useNDB = !disableNDB
 	if k.useNDB {
 		if k.ndbConn, err = dbus.SystemBus(); err != nil {
-			return nil, fmt.Errorf("New: failed to connect to system d-bus: %w", err)
+			return nil, fmt.Errorf("New: failed to connect to system d-bus: %v: %w", err, ErrNickelDBus)
 		}
 		k.ndbObj = k.ndbConn.Object(ndbInterface, "/nickeldbus")
+		var ndbVers string
+		if err := k.ndbObj.Call(ndbInterface+".ndbVersion", 0).Store(&ndbVers); err == nil {
+			log.Printf("NickelDBus version %s", ndbVers)
+		} else {
+			log.Printf("NickelDBus did not give its version: %v", err)
+		}
 	}
 	k.doneChan = make(chan bool)
 	k.MsgChan = make(chan WebMsg)
@@ -114,21 +122,23 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		if err := k.ndbConn.AddMatchSignal(dbus.WithMatchObjectPath("/nickeldbus"),
 			dbus.WithMatchInterface(ndbInterface),
 			dbus.WithMatchMember("ndbViewChanged")); err != nil {
-			return nil, fmt.Errorf("New: error adding ndbViewChanged match signal: %w", err)
+			return nil, fmt.Errorf("New: error adding ndbViewChanged match signal: %v: %w", err, ErrNickelDBus)
 		}
 		k.ndbConn.Signal(k.viewSignal)
 		var currView string
 		// Note, the main reason for calling 'ndbCurrentView' here is to ensure the
 		// 'ndbViewChanged' signal is connected
 		if err = k.ndbObj.Call(ndbInterface+".ndbCurrentView", 0).Store(&currView); err != nil {
-			return nil, fmt.Errorf("New: failed to get current view: %w", err)
+			return nil, fmt.Errorf("New: failed to get current view: %v: %w", err, ErrNickelDBus)
 		}
 		if strings.HasSuffix(currView, "PowerView") {
-			return nil, fmt.Errorf("New: currently in sleep mode. Aborting")
+			return nil, fmt.Errorf("New: %w. Aborting", ErrSleeping)
 		}
+		log.Printf("Asking the Kobo to open its browser (current screen: %s). The Kobo connects to Wi-Fi first if needed", currView)
+		browserStart := time.Now()
 		res := k.ndbObj.Call(ndbInterface+".bwmOpenBrowser", 0, true, "http://127.0.0.1:8181/")
 		if res.Err != nil {
-			return nil, fmt.Errorf("New: failed to open web browser")
+			return nil, fmt.Errorf("New: failed to open web browser: %v: %w", res.Err, ErrNickelDBus)
 		}
 		select {
 		case vs := <-k.viewSignal:
@@ -140,16 +150,20 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 				k.BrowserOpen = false
 				return nil, fmt.Errorf("New: expected 'N3BrowserView', got '%s'", vs.Body[0].(string))
 			}
+			log.Printf("Browser opened after %s", time.Since(browserStart).Round(time.Millisecond))
 		// Give the user some time to connect to Wifi if required
 		case <-time.After(60 * time.Second):
 			k.BrowserOpen = false
 			k.ndbObj.Call(ndbInterface+".mwcToast", 0, 3000, "Kobo UNCaGED: Browser did not open after timeout")
-			return nil, fmt.Errorf("New: timeout waiting for browser to open")
+			return nil, fmt.Errorf("New: %w", ErrBrowserTimeout)
 		}
 		// Exit if we encounter a view changed signal from Nickel away from 'N3BrowserView'
 		go func() {
 			for v := range k.viewSignal {
 				if isBV, err := isBrowserViewSignal(v); err == nil && !isBV {
+					// Say which screen replaced KU's page: it is the only trace of why KU stopped here
+					log.Printf("Nickel left the browser for view '%v'. Exiting", v.Body[0])
+					atomic.StoreInt32(&k.leftBrowser, 1)
 					k.BrowserOpen = false
 					k.ndbObj.Call(ndbInterface+".mwcToast", 0, 3000, "Browser closed. Kobo UNCaGED exiting")
 					if k.UCExitChan != nil {
@@ -162,6 +176,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 			}
 		}()
 	}
+	log.Println("Waiting for Start (or Exit) on Kobo UNCaGED's page")
 	select {
 	case opt := <-k.startChan:
 		if opt.err != nil {
@@ -169,10 +184,12 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 		}
 		k.KuConfig = &opt.Opts
 		k.KuConfig.Thumbnail.SetRezFilter()
+		log.Printf("Start pressed. Settings: %s", k.KuConfig.Summary())
 		if err = k.SaveUserOptions(); err != nil {
 			return nil, fmt.Errorf("New: failed to save updated config options to file: %w", err)
 		}
 	case <-k.exitChan:
+		log.Println("Exit pressed, or the page was closed, before a session was started")
 		// Give the client time to request and render the final exit page before quitting
 		time.Sleep(500 * time.Millisecond)
 		return nil, nil
@@ -184,9 +201,12 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	}
 	k.WebSend(WebMsg{ShowMessage: "Reading Metadata", Progress: -1})
 	log.Println("Reading Metadata")
+	mdStart := time.Now()
 	if err = k.readMDfile(); err != nil {
 		return nil, fmt.Errorf("New: failed to read metadata file: %w", err)
 	}
+	log.Printf("Read the metadata of %d book(s) in %s (%s)", len(k.MetadataMap), time.Since(mdStart).Round(time.Millisecond), k.mdSource)
+	log.Printf("Storage: %s, %s", k.BKRootDir, freeSpaceString(k.BKRootDir))
 	log.Println("Reading password cache")
 	// Failing to retrieve the password cache isn't fatal. The user will be asked
 	// for their password if required.
@@ -195,7 +215,7 @@ func New(dbRootDir, sdRootDir string, bindAddress string, disableNDB bool, vers 
 	}
 	select {
 	case <-k.exitChan:
-		return nil, fmt.Errorf("New: browser exited prematurely")
+		return nil, fmt.Errorf("New: %w", ErrBrowserClosed)
 	default:
 		return k, nil
 	}
@@ -240,9 +260,12 @@ func (k *Kobo) GetPassword(calUUID, calLibName string) string {
 	}
 	k.PassCache[calUUID].Attempts++
 	if k.PassCache[calUUID].Attempts > 1 || k.PassCache[calUUID].Password == "" {
+		log.Printf("Asking for calibre's password on the Kobo (attempt %d; no saved password, or the saved one was not accepted)", k.PassCache[calUUID].Attempts)
 		k.WebSend(WebMsg{GetPassword: true})
 		k.AuthChan <- k.PassCache[calUUID]
 		k.PassCache[calUUID] = <-k.AuthChan
+	} else {
+		log.Println("Using the password saved for this calibre library")
 	}
 	return k.PassCache[calUUID].Password
 }
@@ -254,6 +277,7 @@ func (k *Kobo) GetCalibreInstance(calInstances []uc.CalInstance) uc.CalInstance 
 		return calInstances[0]
 	}
 	k.calInstances = calInstances
+	log.Printf("%d calibre instances found; asking on the Kobo which one to use", len(calInstances))
 	k.WebSend(WebMsg{GetCalInstance: true})
 	return <-k.calInstChan
 }
@@ -308,7 +332,7 @@ func (k *Kobo) getKoboInfo() error {
 	if dev, ok := kobo.DeviceByID(id); ok {
 		k.Device = dev
 	} else {
-		return fmt.Errorf("New: unknown device")
+		return fmt.Errorf("New: %w (model ID %s)", ErrUnknownDevice, id)
 	}
 	k.fw = firmwareVersion(vers)
 	return nil
@@ -523,7 +547,18 @@ func (k *Kobo) readMDfile() error {
 		k.MetadataMap[cid] = m
 	}
 	k.DebugLogPrintf("Skipped parsing epub/kepub for %d of %d books", dbMetaNotReqCount, len(k.MetadataMap))
+	k.mdSource = fmt.Sprintf("%d from calibre's metadata file on the Kobo, %d from the Kobo's database and the book files",
+		dbMetaNotReqCount, len(k.MetadataMap)-dbMetaNotReqCount)
 	return err
+}
+
+// freeSpaceString says how much room is left where books are saved, for the log
+func freeSpaceString(dir string) string {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &fs); err != nil {
+		return "free space unknown (" + err.Error() + ")"
+	}
+	return fmt.Sprintf("%.1f GB free", float64(fs.Bavail)*float64(fs.Bsize)/(1<<30))
 }
 
 // WriteMDfile writes metadata to file
@@ -631,14 +666,27 @@ func (k *Kobo) SaveCoverImage(contentID string, size image.Point, imgB64 string,
 func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 	var err error
 	updateMetadata := false
+	newBooks, updatedBooks := 0, 0
 	for _, m := range k.MetadataMap {
 		if m.NewBook || m.UpdatedBook {
 			updateMetadata = true
 		}
+		if m.NewBook {
+			newBooks++
+		} else if m.UpdatedBook {
+			updatedBooks++
+		}
 	}
 	if !updateMetadata {
+		log.Println("No new or changed books: the Kobo's database is left as it is")
 		return false, nil
 	}
+	subtitleCol := "none chosen, subtitles are left alone"
+	if field, exists := k.KuConfig.LibOptions[k.LibInfo.LibraryUUID]; exists && field.SubtitleColumn != "" {
+		subtitleCol = field.SubtitleColumn
+	}
+	log.Printf("%d new and %d changed book(s). Series and description of all %d books will be written to the Kobo's database after the rescan (calibre library '%s'; subtitle column: %s)",
+		newBooks, updatedBooks, len(k.MetadataMap), k.LibInfo.LibraryName, subtitleCol)
 	updateSQL, err := newSQLWriter(filepath.Join(k.BKRootDir, kuUpdatedSQL))
 	if err != nil {
 		return false, fmt.Errorf("WriteUpdatedMetadataSQL: failed to create SQL writer: %w", err)
@@ -656,12 +704,17 @@ func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 			// TODO: Fuzzy series matching to deal with 'The' prefixes and 'Series' postfixes?
 			series = m.Meta.Series
 		}
-		if m.Meta.SeriesIndex != nil && *m.Meta.SeriesIndex != 0.0 {
+		// A book in a series may be number 0 (box sets, prequels): keep the 0. Without a series, 0 means "no number".
+		if m.Meta.SeriesIndex != nil && (*m.Meta.SeriesIndex != 0.0 || series != nil) {
 			sn := strconv.FormatFloat(*m.Meta.SeriesIndex, 'f', -1, 64)
 			seriesNum = &sn
 			seriesNumFloat = m.Meta.SeriesIndex
 		}
+		// Only touch the Kobo's Subtitle when a subtitle column has been chosen for this calibre library. With no
+		// column chosen, leave whatever is there (it may have been set over USB) instead of clearing it.
+		subtitleChosen := false
 		if field, exists := k.KuConfig.LibOptions[k.LibInfo.LibraryUUID]; exists && field.SubtitleColumn != "" {
+			subtitleChosen = true
 			col := field.SubtitleColumn
 			md := m.Meta
 			st := ""
@@ -682,9 +735,11 @@ func (k *Kobo) WriteUpdatedMetadataSQL() (bool, error) {
 				subtitle = &st
 			}
 		}
-		ds := dialect.Update("content").Set(goqu.Record{
-			"Description": desc, "Series": series, "SeriesNumber": seriesNum, "SeriesNumberFloat": seriesNumFloat, "Subtitle": subtitle,
-		}).Where(goqu.Ex{"ContentID": cid})
+		rec := goqu.Record{"Description": desc, "Series": series, "SeriesNumber": seriesNum, "SeriesNumberFloat": seriesNumFloat}
+		if subtitleChosen {
+			rec["Subtitle"] = subtitle
+		}
+		ds := dialect.Update("content").Set(rec).Where(goqu.Ex{"ContentID": cid})
 		sqlStr, _, err := ds.ToSQL()
 		if err != nil {
 			return false, fmt.Errorf("WriteUpdatedMetadataSQL: failed ")
@@ -706,6 +761,17 @@ WHERE content.Series = c.Series;`)
 		updateSQL.writeQuery(`UPDATE content SET SeriesID=Series WHERE ContentType = 6 AND (Series IS NOT NULL OR Series <> '') AND (SeriesID IS NULL OR SeriesID <> '');`)
 	}
 	return true, nil
+}
+
+// Firmware returns the Kobo's firmware version, as read from its version file
+func (k *Kobo) Firmware() string {
+	return string(k.fw)
+}
+
+// LeftBrowser reports whether Kobo UNCaGED stopped because nickel switched away from its page
+// (the user closed the browser, or another screen opened over it).
+func (k *Kobo) LeftBrowser() bool {
+	return atomic.LoadInt32(&k.leftBrowser) == 1
 }
 
 // Close the kobo object when we're finished with it

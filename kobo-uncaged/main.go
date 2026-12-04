@@ -28,7 +28,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/device"
 	"github.com/shermp/Kobo-UNCaGED/kobo-uncaged/kunc"
-	"github.com/shermp/UNCaGED/uc"
+	"github.com/shermp/Kobo-UNCaGED/uncaged/uc"
 )
 
 type returnCode int
@@ -47,24 +47,22 @@ const (
 func returncodeFromError(err error, k *device.Kobo) returnCode {
 	rc := succsess
 	if err != nil {
-		log.Print(err)
+		// The callers have logged the error itself. Say what happened in plain words too: in the log, on the page, and to the script that started us
+		summary, advice := explain(err)
+		lastResult = result{Status: "failed", Summary: summary, Advice: advice}
+		log.Printf("Stopped: %s %s", summary, advice)
 		if k == nil {
 			return genericError
 		}
-		k.FinishedMsg = err.Error()
+		k.FinishedMsg = finishedText(lastResult, k.BrowserOpen)
 		rc = genericError
 		var calErr uc.CalError
 		if errors.As(err, &calErr) {
 			switch calErr {
 			case uc.CalibreNotFound:
-				k.FinishedMsg = "Calibre not found!<br>Have you enabled the Calibre Wireless service?"
 				rc = calibreNotFound
 			case uc.NoPassword:
-				k.FinishedMsg = "No valid password found!"
 				rc = passwordError
-			default:
-				k.FinishedMsg = calErr.Error()
-				rc = genericError
 			}
 		}
 	}
@@ -91,25 +89,32 @@ func mainWithErrCode() returnCode {
 	disableNDBPtr := flag.Bool("disablendb", false, "Disables use of NickelDBus. Useful for desktop testing")
 
 	flag.Parse()
-	log.Println("Started Kobo-UNCaGED")
+	log.Printf("Started Kobo-UNCaGED %s", kuVersion)
 	log.Println("Creating KU object")
 	k, err := device.New(*onboardMntPtr, *sdMntPtr, *bindAddrPtr, *disableNDBPtr, kuVersion)
 	if err != nil {
 		log.Print(err)
 		return returncodeFromError(err, nil)
 	} else if k == nil {
+		lastResult = result{Status: "exited"}
 		return successEarlyExit // the user exited during config
 	}
 	defer k.Close()
+	log.Printf("Device: %s, firmware %s", k.Device.Name(), k.Firmware())
 
 	log.Println("Preparing Kobo UNCaGED!")
 	ku := kunc.New(k)
+	log.Printf("Kobo's network addresses: %s", localAddresses())
 	cc, err := uc.New(ku, k.KuConfig.EnableDebug)
 	if err != nil {
 		log.Print(err)
 		return returncodeFromError(err, k)
 	}
-	log.Println("Starting Calibre Connection")
+	if dc := k.GetDirectConnection(); dc != nil {
+		log.Printf("Starting Calibre Connection (direct connection to %s:%d)", dc.Host, dc.TCPPort)
+	} else {
+		log.Println("Starting Calibre Connection (calibre found on the network)")
+	}
 	err = cc.Start()
 	if err != nil {
 		log.Print(err)
@@ -142,8 +147,20 @@ func mainWithErrCode() returnCode {
 			k.FinishedMsg = "Calibre disconnected\n\nPlease wait"
 		}
 	}
+	lastResult = result{Status: "ok"}
+	if k.LeftBrowser() {
+		// The session ended because nickel switched away from our page, not because calibre was done
+		lastResult = result{Status: "stopped", Summary: "Kobo UNCaGED stopped because its page was closed.",
+			Advice: "Leave Kobo UNCaGED's page open until calibre has finished and you have ejected the Kobo in calibre. If another screen opened by itself, deal with it and start Kobo UNCaGED again."}
+		log.Printf("Stopped: %s", lastResult.Summary)
+	} else {
+		log.Println("Calibre session finished")
+	}
 	return succsess
 }
 func main() {
-	os.Exit(int(mainWithErrCode()))
+	rc := mainWithErrCode()
+	log.Printf("Exiting with code %d (result: %s)", rc, lastResult.Status)
+	writeResult(lastResult)
+	os.Exit(int(rc))
 }

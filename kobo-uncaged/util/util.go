@@ -78,9 +78,14 @@ func WriteJSON(fn string, v interface{}) error {
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "    ")
 	if err = enc.Encode(v); err != nil {
-		err = fmt.Errorf("WriteJSON Encode: %w", err)
+		return fmt.Errorf("WriteJSON Encode: %w", err)
 	}
-	return err
+	// Get the file onto the disk now. The Kobo's shutdown script repairs the storage partition without
+	// flushing it first, and a file still waiting in memory at that point ends up empty.
+	if err = f.Sync(); err != nil {
+		return fmt.Errorf("WriteJSON Sync: %w", err)
+	}
+	return nil
 }
 
 // ReadJSON is a helper function to read JSON from a file

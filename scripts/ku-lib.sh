@@ -102,14 +102,17 @@ EOF
 }
 
 # Checks whether 'qndb' exists, and that NickelDBus is available on the system bus.
+# When something is missing the log says which part: "not installed" and "installed, but not
+# loaded by the Kobo's software" have different causes.
 ndb_installed() {
-    if  (command -v qndb > /dev/null 2>&1) && \
-        [ -f /usr/local/Kobo/imageformats/libndb.so ] && \
-        (dbus-send --system --print-reply --dest=org.freedesktop.DBus  /org/freedesktop/DBus org.freedesktop.DBus.ListNames | grep -q com.github.shermp.nickeldbus) 
-    then
+    ndb_missing=""
+    command -v qndb > /dev/null 2>&1 || ndb_missing="${ndb_missing} the qndb command is missing;"
+    [ -f /usr/local/Kobo/imageformats/libndb.so ] || ndb_missing="${ndb_missing} the plugin file libndb.so is missing;"
+    (dbus-send --system --print-reply --dest=org.freedesktop.DBus  /org/freedesktop/DBus org.freedesktop.DBus.ListNames | grep -q com.github.shermp.nickeldbus) || \
+        ndb_missing="${ndb_missing} the plugin is not loaded (com.github.shermp.nickeldbus is not on the system bus);"
+    if [ -z "$ndb_missing" ] ; then
         return 0
-    else
-        logmsg "E" "NickelDBus not found"
-        return 1
     fi
+    logmsg "E" "NickelDBus not found:${ndb_missing}"
+    return 1
 }
